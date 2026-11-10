@@ -18,6 +18,8 @@ dependencies = [
 
 [project.optional-dependencies]
 midi = ["mido>=1.3", "python-rtmidi>=1.5"]
+# Bluetooth LE, to set up BlueRetro adapters
+ble = ["bleak>=0.22"]
 test = ["pytest", "pytest-timeout"]
 build = ["pyinstaller>=6.0"]
 

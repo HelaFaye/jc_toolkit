@@ -45,7 +45,7 @@ info, Run anyway), and macOS may say the app can't be checked (right-click it, O
 | IR Camera | Joy-Con (R): capture (saved as `IRcamera.png`), stream with live settings, every setting of the original (resolution, Capture / Pointing / Clustering, LEDs and intensity, flashlight, strobe, external filter, selfie, exposure, auto exposure, gain, de-noise, custom registers), Quick capture |
 | NFC | Amiibo / NTAG scan and dump; MIFARE tags: the UID (their contents can't be read) |
 | Debug | Custom commands and their replies (SPI subcommands in expert mode), the HID device list, the traffic log, About |
-| BlueCubeMod | A GameCube controller made a Pro Controller by [BlueCubeMod](#bluecubemod-gamecube-controllers) v3: whether the GameCube controller answers, and its settings (how the analog triggers map, how the sticks are centered) |
+| BlueRetro | A [BlueRetro adapter](#blueretro-adapters-switch-controllers-on-retro-consoles) (Laser Bear's and others), over Bluetooth LE: its firmware and the console it drives; the console system, multitap, pairing, each port's mode and accessories; restart, defaults, factory reset |
 
 The info section shows the S/N, firmware, MAC, controller type and which calibration is in
 use; the status bar has Connect / Disconnect, the controller priority (which type to pick
@@ -61,8 +61,8 @@ tunes and MIDI files, the IR camera with a 24-bit color preview in the terminal,
 commands, the HID listing and disconnect. The menu reads standard input, so it can be
 scripted: `printf '2\n0\n' | jctool-cli` prints the device info.
 
-Options (both programs): `-d` writes `traffic_log.txt`, `--demo [l|r|pro|bcm]` uses an emulated
-controller (no hardware; `bcm`: a BlueCubeMod). The CLI also has `-l` (list HID devices), `-p l|r|pro` (controller
+Options (both programs): `-d` writes `traffic_log.txt`, `--demo [l|r|pro]` uses an emulated
+controller and an emulated BlueRetro adapter (no hardware). The CLI also has `-l` (list HID devices), `-p l|r|pro` (controller
 priority) and `--expert`; the app has `--selftest`.
 
 ### Differences from the original
@@ -87,21 +87,24 @@ priority) and `--expert`; the app has `--selftest`.
 - Additions: guided stick and motion calibration, MIDI on the HD Rumble, link health,
   calibration status, the command line on every system, and Android.
 
-### BlueCubeMod (GameCube controllers)
+### BlueRetro adapters (Switch controllers on retro consoles)
 
-[BlueCubeMod](https://github.com/HelaFaye/BlueCubeMod) turns a GameCube controller into a
-Pro Controller over Bluetooth with an ESP32 inside it. From v3, its firmware emulates a Pro
-Controller's whole SPI flash, so the toolkit works on it like on a Pro Controller: colors
-(the Switch shows them), the serial number (which a real Pro Controller hasn't got),
-stick calibration (the guided wizard measures the GameCube stick), backups and restores,
-the button test and rumble (on the GameCube controller's motor). The toolkit recognizes
-it, names it next to the controller type, and leaves out what it hasn't got: NFC, the IR
-camera and the motion sensors. Its settings are on the BlueCubeMod screen (menu item 19 in
-the CLI). BlueRetro goes the other way (Switch controllers on a GameCube) and doesn't need
-the toolkit.
+[BlueRetro](https://github.com/HelaFaye/BlueRetroForever) (BlueRetroForever, which continues
+[darthcloud's BlueRetro](https://github.com/darthcloud/BlueRetro)) is an ESP32 adapter that
+plays Bluetooth controllers, Joy-Cons and Pro Controllers included, on retro consoles: Laser
+Bear's internal GameCube adapter is one, and there are N64, PlayStation, Saturn, Dreamcast
+and many other builds. The toolkit sets one up over Bluetooth LE, through the same service
+its web configurator (blueretro.io) uses: it shows the adapter's firmware, address and the
+console it's driving, and sets the console system, the multitap, how pairing works, each
+port's mode (gamepad, keyboard, mouse) and accessories (memory card, rumble); and restarts
+it, goes back to its default settings or factory resets it. The BlueRetro screen (menu
+item 19 in the CLI) does it; no controller needs to be connected.
 
-The Switch app needs nothing special for it: everything it does goes through the SPI
-flash.
+It needs [bleak](https://github.com/hbldh/bleak) for Bluetooth LE: `pip install bleak` (or
+`pip install .[ble]`). Close blueretro.io first: an adapter takes one configurator at a
+time. Joy-Cons pair with the adapter itself: while its LED blinks (pairing), hold the
+Joy-Con's sync button. With `--demo`, an emulated adapter answers as BlueRetroForever's
+firmware does.
 
 ## Using it
 
@@ -259,7 +262,7 @@ Other code and research this project builds on:
 * [switchbrew](https://switchbrew.org/wiki/Joy-Con): the official colors recovered from SPI dumps, and the factory configuration's layout.
 * The reporters in [CTCaer/jc_toolkit#28](https://github.com/CTCaer/jc_toolkit/issues/28) and [#104](https://github.com/CTCaer/jc_toolkit/issues/104) (Rabicrysta, Gpcas9, Ray160, jmickelonis, CLAPD and others): the Pro Controller editions' colors and the `0x601B` fix.
 
-* [NathanReeves](https://github.com/NathanReeves/BlueCubeMod): BlueCubeMod, the GameCube controller as a Switch Pro Controller.
+* [darthcloud](https://github.com/darthcloud/BlueRetro) and [bherdm](https://github.com/bherdm/BlueRetroForever): BlueRetro and BlueRetroForever, whose configuration service the BlueRetro screen speaks.
 
 * [dekuNukem and contributors](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering): Joy-Con protocol reverse engineering.
 * [shinyquagsire23](https://github.com/shinyquagsire23/HID-Joy-Con-Whispering): hidapi usage on Linux.

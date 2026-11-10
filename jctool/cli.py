@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-from . import __version__, bluecubemod, calibration, ops, presets, screen_color
+from . import __version__, blueretro, calibration, ops, presets, screen_color
 from .core import JoyCon, Ui
 from .hidio import (JOYCON_L, JOYCON_R, PROCON, TYPE_NAMES, Device, enumerate_controllers,
                     list_hid_devices)
@@ -208,8 +208,7 @@ class Cli:
         if self.args.demo:
             from .fake import FakeJoyCon
             if self.fake is None:
-                self.fake = (FakeJoyCon(PROCON, bluecubemod=True) if self.args.demo == "bcm"
-                             else FakeJoyCon(PRIORITY.get(self.args.demo, JOYCON_R)))
+                self.fake = FakeJoyCon(PRIORITY.get(self.args.demo, JOYCON_R))
             return [self.fake.found()]
         found = enumerate_controllers()
         if self.args.p:
@@ -238,8 +237,7 @@ class Cli:
         self.jc = JoyCon(dev, self.ui)
         self.jc.silence_input_report()
         self.jc.set_led_busy()
-        self.jc.bcm = bluecubemod.detect(self.jc)
-        print("[+] Connected to %s" % bluecubemod.device_name(self.jc))
+        print("[+] Connected to %s" % TYPE_NAMES[self.jc.type])
         return True
 
     def select_device(self):
@@ -303,14 +301,10 @@ class Cli:
             return
         jc = self.jc
         info = ops.device_info(jc)
-        print("\nController:  %s" % bluecubemod.device_name(jc))
-        if jc.bcm is not None:
-            jc.bcm = bluecubemod.detect(jc) or jc.bcm
-            print("BlueCubeMod: %s" % jc.bcm.describe())
-            print("             " + jc.bcm.settings_text().replace("\n", "\n             "))
+        print("\nController:  %s" % TYPE_NAMES[jc.type])
         print("FW Version:  %s" % info.fw)
         print("MAC:         %s" % info.mac)
-        print("S/N:         %s" % (jc.get_sn() if bluecubemod.sn_supported(jc) else "Not supported"))
+        print("S/N:         %s" % (jc.get_sn() if jc.type != PROCON else "Not supported"))
         self.show_battery()
         self.show_temperature()
         self.show_colors()
@@ -525,8 +519,6 @@ class Cli:
             res = calibration.write_stick_params(jc, p[0:2], p[2:4] if jc.type == PROCON else None)
             print("[+] The Stick Device Parameters were written to SPI!" if res == 0 else
                   "[-] Failed to write the Stick Device Parameters to SPI! Please try again..")
-        elif choice == 3 and not bluecubemod.has_feature(jc, "motion"):
-            print("[-] A BlueCubeMod has no motion sensors.")
         elif choice == 3:
             two = self.ask_yes_no("Measure in two positions (turned 180 degrees between them; cancels the surface's tilt)?")
             origins = self.motion_wizard(two)
@@ -698,7 +690,7 @@ class Cli:
         if not self.need_device():
             return
         jc = self.jc
-        if not bluecubemod.sn_supported(jc):
+        if jc.type == PROCON:
             print("[-] Changing or restoring the S/N is not supported for Pro Controllers!")
             return
         print("\nCurrent S/N: %s\n\n 1. Change S/N\n 2. Restore S/N from the backup inside the controller\n 0. Back" % jc.get_sn())
@@ -954,9 +946,6 @@ class Cli:
         if self.jc.type == JOYCON_L:
             print("[-] NFC is only on the Joy-Con (R) and the Pro Controller.")
             return
-        if not bluecubemod.has_feature(self.jc, "nfc"):
-            print("[-] A BlueCubeMod has no NFC reader.")
-            return
         print("\nTouch the NFC area with an amiibo or NFC tag... (Enter to stop)")
         self.jc.enable_nfc_scanning = True
         res = self.jc.nfc_tag_info()
@@ -1006,41 +995,104 @@ class Cli:
         ("IR camera (Joy-Con R)", "cmd_ir_camera"), ("NFC / amiibo scan (Joy-Con R, Pro)", "cmd_nfc"),
         ("Debug: send a custom command", "cmd_debug"), ("List HID devices", "cmd_list_hid"),
         ("Disconnect the controller", "cmd_disconnect"),
-        ("BlueCubeMod settings (GameCube controller)", "cmd_bluecubemod"),
+        ("BlueRetro adapter (Laser Bear and others): set up over Bluetooth LE", "cmd_blueretro"),
     ]
 
-    def cmd_bluecubemod(self):
-        if not self.need_device():
-            return
-        jc = self.jc
-        info = bluecubemod.detect(jc)
-        if info is None:
-            print("[-] This controller isn't a BlueCubeMod (v3 or later).")
-            return
-        jc.bcm = info
-        print("\n%s\n%s\n" % (info.describe(), info.settings_text()))
-        if not self.ask_yes_no("Change the settings?"):
-            return
-        print("Triggers (the GameCube's analog L and R):")
-        for i, t in enumerate(bluecubemod.TRIGGER_MODES):
+    # --- BlueRetro: a separate device, over Bluetooth LE (no Joy-Con needed)
+    def blueretro_connect(self):
+        if self.args.demo:
+            from .fake import FakeBlueRetro
+            if getattr(self, "fake_br", None) is None:
+                self.fake_br = FakeBlueRetro()
+            print("[+] Emulated BlueRetro adapter")
+            return blueretro.BlueRetro(self.fake_br)
+        if not blueretro.ble_available():
+            print("[-] Talking to a BlueRetro needs Bluetooth LE support: pip install bleak")
+            return None
+        print("Looking for BlueRetro adapters (turn the console on; close blueretro.io if it's connected)...")
+        try:
+            found = blueretro.scan()
+        except Exception as e:
+            print("[-] Bluetooth LE scan failed: %s" % e)
+            return None
+        if not found:
+            print("[-] No BlueRetro adapter found.")
+            return None
+        for i, (addr, name) in enumerate(found, 1):
+            print(" %d. %s  %s" % (i, name, addr))
+        n = self.ask_int("Adapter", 1, 1, len(found)) if len(found) > 1 else 1
+        try:
+            return blueretro.connect(found[n - 1][0])
+        except Exception as e:
+            print("[-] Couldn't connect: %s" % e)
+            return None
+
+    def choose(self, title, names, current):
+        print(title)
+        for i, t in enumerate(names):
             print(" %d. %s" % (i, t))
-        mode = self.ask_int("Trigger mode", info.trigger_mode, 0, len(bluecubemod.TRIGGER_MODES) - 1)
-        threshold = info.threshold
-        if mode != 0:
-            threshold = self.ask_int("Threshold (1-255; fully pressed is about 200)", info.threshold, 1, 255)
-        print("Sticks:")
-        for i, t in enumerate(bluecubemod.STICK_MODES):
-            print(" %d. %s" % (i, t))
-        sticks = self.ask_int("Stick mode", info.stick_mode, 0, len(bluecubemod.STICK_MODES) - 1)
-        res = bluecubemod.set_settings(jc, mode, threshold, sticks)
-        print({0: "[+] Saved.", 1: "[-] The controller refused the settings.",
-               2: "[-] Applied, but the controller couldn't save them."}.get(res, "[-] The controller didn't answer."))
+        return self.ask_int("Choice", current, 0, len(names) - 1)
+
+    def cmd_blueretro(self):
+        a = self.blueretro_connect()
+        if a is None:
+            return
+        try:
+            info = a.info()
+            print("\n%s" % info.describe())
+            g = a.global_config()
+            print(g.describe())
+            for port in range(4):
+                print("Port %d: %s" % (port + 1, a.output_config(port).describe()))
+            print("\nJoy-Cons pair with the adapter itself: hold the sync button on the Joy-Con while"
+                  "\nthe adapter is in pairing (its LED blinking).")
+            while True:
+                print("\n 1. Console system and multitap\n 2. A port's mode and accessories"
+                      "\n 3. Restart the adapter\n 4. Default configuration\n 5. Factory reset\n 0. Back")
+                c = self.ask_int("Choice", 0, 0, 5)
+                if c == 0:
+                    break
+                if c == 1:
+                    g.system = self.choose("System:", blueretro.SYSTEMS, g.system)
+                    g.multitap = self.choose("Multitap:", blueretro.MULTITAP, g.multitap)
+                    g.inquiry = self.choose("Pairing:", blueretro.INQUIRY, g.inquiry)
+                    a.set_global_config(g)
+                    print("[+] %s" % a.global_config().describe())
+                elif c == 2:
+                    port = self.ask_int("Port", 1, 1, blueretro.PORTS) - 1
+                    out = a.output_config(port)
+                    out.dev_mode = self.choose("Mode:", blueretro.DEV_MODES, out.dev_mode)
+                    out.acc_mode = self.choose("Accessories:", blueretro.ACC_MODES, out.acc_mode)
+                    if out.has_kb and out.dev_mode == 2:
+                        out.kb_mode = self.choose("Keyboard:", blueretro.KB_MODES, out.kb_mode)
+                        out.kb_layout = self.choose("Layout:", blueretro.KB_LAYOUTS, out.kb_layout)
+                        out.kb_arrangement = self.choose("Arrangement:", blueretro.KB_ARRANGEMENTS, out.kb_arrangement)
+                    a.set_output_config(port, out)
+                    print("[+] Port %d: %s" % (port + 1, a.output_config(port).describe()))
+                elif c == 3 and self.ask_yes_no("Restart the adapter?"):
+                    a.reset()
+                    print("[+] Restarting.")
+                    break
+                elif c == 4 and self.ask_yes_no("Go back to the default configuration?"):
+                    a.default_config()
+                    g = a.global_config()
+                    print("[+] %s" % g.describe())
+                elif c == 5 and self.ask_yes_no("Factory reset: erase the configuration and the paired devices?"):
+                    a.factory_reset()
+                    print("[+] Done; the adapter restarts.")
+                    break
+        except Exception as e:
+            print("[-] The adapter stopped answering: %s" % e)
+        finally:
+            close = getattr(a.link, "close", None)
+            if close:
+                close()
 
     def cmd_list_hid(self):
         print(list_hid_devices())
 
     def print_menu(self):
-        print("\n=== Joy-Con Toolkit (CLI) ===%s" % ("   [%s]" % bluecubemod.device_name(self.jc) if self.jc else ""))
+        print("\n=== Joy-Con Toolkit (CLI) ===%s" % ("   [%s]" % TYPE_NAMES[self.jc.type] if self.jc else ""))
         for i, (name, _) in enumerate(self.MENU, 1):
             print("%2d. %s" % (i, name))
         print(" 0. Exit")
@@ -1078,8 +1130,8 @@ def parse_args(argv=None):
     p.add_argument("-l", action="store_true", help="list all HID devices first")
     p.add_argument("-d", action="store_true", help="log controller traffic to traffic_log.txt")
     p.add_argument("-p", choices=sorted(PRIORITY), help="prefer a controller type when several are connected")
-    p.add_argument("--demo", nargs="?", const="r", choices=sorted(PRIORITY) + ["bcm"],
-                   help="use an emulated controller (default: Joy-Con (R); bcm: a BlueCubeMod)")
+    p.add_argument("--demo", nargs="?", const="r", choices=sorted(PRIORITY),
+                   help="use an emulated controller (default: Joy-Con (R)), and an emulated BlueRetro")
     p.add_argument("--expert", action="store_true",
                    help="expert mode: allow the debug command's SPI subcommands (10 read, 11 write, 12 erase)")
     return p.parse_args(argv)

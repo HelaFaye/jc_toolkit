@@ -22,11 +22,8 @@ PRODUCT_IDS = {JOYCON_L: 0x2006, JOYCON_R: 0x2007, PROCON: 0x2009}
 class FakeJoyCon:
     MAC = bytes([0x98, 0xB6, 0xE9, 0x12, 0x34, 0x56])
 
-    def __init__(self, type_=JOYCON_R, bluecubemod=False):
-        self.type = PROCON if bluecubemod else type_
-        type_ = self.type
-        self.bluecubemod = bluecubemod   # Answers BlueCubeMod's vendor subcommands (0xBC, 0xBD)
-        self.bcm_settings = [0, 0x80, 1]
+    def __init__(self, type_=JOYCON_R):
+        self.type = type_
         self.product_id = PRODUCT_IDS[type_]
         self.spi = bytearray(b"\xFF" * 0x80000)
         self._lock = threading.Lock()
@@ -89,10 +86,6 @@ class FakeJoyCon:
         params = [0x0F, 0x30, 0x61, 0x96, 0x30, 0xF3, 0xD4, 0x14, 0x54, 0x41, 0x15, 0x54, 0xC7, 0x79, 0x9C, 0x33, 0x36, 0x63]
         put(0x6086, params)
         put(0x6098, params)
-        if bluecubemod:                         # What BlueCubeMod writes at its first boot
-            put(0x6000, bytes(5) + b"BCM8A102030")
-            put(0x601B, [0x02])
-            put(0x6050, [0x4F, 0x3C, 0x8F, 0xE6, 0xE6, 0xE6, 0x3F, 0x31, 0x75, 0x3F, 0x31, 0x75])
 
     def _put(self, offset, data):
         self.spi[offset:offset + len(data)] = bytes(data)
@@ -102,8 +95,6 @@ class FakeJoyCon:
         return Device(self, self.type, "fake")
 
     def found(self):
-        if self.bluecubemod:
-            return Found("fake", self.type, "Emulated BlueCubeMod (Pro Controller)")
         return Found("fake", self.type, "Emulated " + {JOYCON_L: "Joy-Con (L)", JOYCON_R: "Joy-Con (R)", PROCON: "Pro Controller"}[self.type])
 
     # ------------------------------------------------------------------------------------
@@ -179,15 +170,6 @@ class FakeJoyCon:
             self._ack(0x22, 0x80)
         elif sub == 0x50:
             self._ack(0x50, 0xD0, b"\x10\x06")    # 0x610: 3.88V
-        elif sub == 0xBC and self.bluecubemod:
-            self._ack(0xBC, 0xBC, b"BCM" + bytes([1, 3, 0, 0] + self.bcm_settings + [1]) +
-                      bytes([0x20, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0]))
-        elif sub == 0xBD and self.bluecubemod:
-            mode, threshold, sticks = d[11], d[12], d[13]
-            ok = mode <= 2 and sticks <= 1 and threshold > 0
-            if ok:
-                self.bcm_settings = [mode, threshold, sticks]
-            self._ack(0xBD, 0xBD, b"\x00" if ok else b"\x01")
         else:
             self._ack(sub, 0x80)
         return len(d)
@@ -324,3 +306,86 @@ class FakeJoyCon:
 
     def close(self):
         self.closed = True
+
+
+class FakeBlueRetro:
+    """A BlueRetro adapter's configuration service as its firmware answers it
+    (BlueRetroForever main/bluetooth/att_cfg.c): a link for jctool.blueretro.BlueRetro, for
+    tests and --demo. abi=1 makes it firmware from before the system and source commands
+    (which then answer with the ABI version), kb=False before the keyboard settings."""
+    PORTS, MAPPINGS = 12, 128
+
+    def __init__(self, version="v25.10-forever", name="BlueRetro", abi=2, kb=True, system=0x12,
+                 address=bytes([0x56, 0x34, 0x12, 0xEF, 0xCD, 0xAB])):
+        self.version, self.name, self.abi, self.kb, self.system = version, name, abi, kb, system
+        self.address = address
+        self.cmd = 0x01
+        self.out_id = 0
+        self.in_id = self.in_offset = 0
+        self.default_config()
+        self.commands = []              # Commands written, in order
+        self.writes = []                # (characteristic, bytes)
+
+    def default_config(self):
+        self.global_cfg = bytearray([0, 0, 0, 0])
+        self.out_cfg = [bytearray([0, 0]) for _ in range(self.PORTS)]
+        self.kb_cfg = [bytearray([0, 0, 0]) for _ in range(self.PORTS)]
+        self.in_cfg = [bytearray([0, 0, 0]) + bytearray(8 * self.MAPPINGS) for _ in range(self.PORTS)]
+
+    def read(self, n):
+        if n == 1:
+            return bytes(self.global_cfg)
+        if n == 3:
+            out = bytes(self.out_cfg[self.out_id])
+            return out + bytes(self.kb_cfg[self.out_id]) if self.kb else out
+        if n == 5:
+            cfg = self.in_cfg[self.in_id]
+            cfg_len = 3 + cfg[2] * 8
+            return bytes(cfg[self.in_offset:min(cfg_len, self.in_offset + 512)])
+        if n == 6:
+            return bytes([self.abi])
+        if n == 9:
+            return self.version.encode()
+        if n == 12:
+            return self.address
+        if n == 7:
+            c = self.cmd
+            if c == 0x02:
+                return self.version.encode()
+            if c == 0x03:
+                return self.address
+            if c == 0x07:
+                return self.name.encode()
+            if c == 0x08 and self.abi >= 2:
+                return bytes([self.system, 1])
+            if c == 0x05 and self.abi >= 2:
+                return bytes([0])
+            if c == 0x04:
+                return b"GALE01"
+            return bytes([self.abi])
+        raise ValueError("characteristic %d isn't readable" % n)
+
+    def write(self, n, data, response=True):
+        data = bytes(data)
+        self.writes.append((n, data))
+        if n == 1:
+            self.global_cfg[:] = data[:4].ljust(4, b"\0")
+        elif n == 2:
+            self.out_id = int.from_bytes(data[:2].ljust(2, b"\0"), "little")
+        elif n == 3:
+            self.out_cfg[self.out_id][:] = data[:2]
+            if self.kb and len(data) >= 5:
+                self.kb_cfg[self.out_id][:] = data[2:5]
+        elif n == 4:
+            self.in_id = int.from_bytes(data[0:2], "little")
+            self.in_offset = int.from_bytes(data[2:4].ljust(2, b"\0"), "little")
+        elif n == 5:
+            cfg = self.in_cfg[self.in_id]
+            cfg[self.in_offset:self.in_offset + len(data)] = data
+        elif n == 7:
+            self.cmd = data[0]
+            self.commands.append(data[0])
+            if data[0] == 0x10:
+                self.default_config()
+        else:
+            raise ValueError("characteristic %d isn't writable here" % n)
