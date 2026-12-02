@@ -72,5 +72,6 @@ This is a C++ Joy-Con Toolkit fork with Bluetooth communication and operations i
 - Test protocol parsing and serialization against captured, versioned fixtures. Record controller model/firmware and host Bluetooth stack for physical validation; do not mistake a mocked GATT/session for hardware compatibility.
 
 ## Upstream/dependency scope
+Verified GitHub fork metadata: parent/source repository is `CTCaer/jc_toolkit`.
 
 This is a Joy-Con Toolkit fork. Verify its actual parent/source repository and relevant Bluetooth, HID, SPI-flash, NFC, and IR protocol sources before altering commands or calibration behavior.
